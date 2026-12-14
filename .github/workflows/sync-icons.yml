@@ -1,0 +1,73 @@
+name: Sync PoE2 Icons
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download icons from web.poecdn.com
+        run: |
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const catalog = JSON.parse(fs.readFileSync("poe2-icons.min.json", "utf8"));
+          const rels = [...new Set([
+            ...Object.values(catalog.uniques || {}),
+            ...Object.values(catalog.items || {}),
+            ...Object.values(catalog.gems || {}),
+            ...Object.values(catalog.fallbacks || {}),
+          ])];
+          console.log("Total unique icons:", rels.length);
+          let ok = 0, fail = 0, idx = 0;
+          async function worker() {
+            while (idx < rels.length) {
+              const rel = rels[idx++];
+              const dest = path.join("icons", rel);
+              if (fs.existsSync(dest) && fs.statSync(dest).size > 0) { ok++; continue; }
+              fs.mkdirSync(path.dirname(dest), { recursive: true });
+              const url = "https://web.poecdn.com/gen/image/" + rel;
+              let done = false;
+              for (let attempt = 0; attempt < 3 && !done; attempt++) {
+                try {
+                  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+                  if (res.ok) {
+                    const buf = Buffer.from(await res.arrayBuffer());
+                    if (buf.length > 0) {
+                      fs.writeFileSync(dest, buf);
+                      done = true;
+                    }
+                  }
+                } catch {}
+                if (!done) await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+              }
+              if (done) ok++; else { fail++; console.error("FAIL:", rel); }
+              if ((ok + fail) % 250 === 0) console.log(`Progress: ${ok + fail}/${rels.length} (ok=${ok}, fail=${fail})`);
+            }
+          }
+          Promise.all(Array.from({ length: 16 }, worker)).then(() => {
+            console.log(`Done: ok=${ok}, fail=${fail}`);
+          });
+          '
+
+      - name: Commit and push icons
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add icons
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync PoE2 icons"
+            git push
+          else
+            echo "No changes to commit"
+          fi
